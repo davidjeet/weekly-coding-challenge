@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BLAKE3 (Coding Challenge #149): the plan</title>
+<style>
+  :root { --ink: #1f2328; --muted: #59636e; --line: #d8dee4; --paper: #fbfbf8; --card: #ffffff; --accent: #0b5cad; --warn: #8a4b00; --ok: #1a7f37; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.55 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 2.2rem 1.3rem 4rem; }
+  h1 { font-size: 1.85rem; margin: 0 0 .25rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.3rem; margin: 2.6rem 0 .6rem; padding-bottom: .3rem; border-bottom: 2px solid var(--line); }
+  h3 { font-size: 1.08rem; margin: 1.4rem 0 .4rem; }
+  p, li { max-width: 72ch; }
+  a { color: var(--accent); }
+  .sub { color: var(--muted); margin: 0 0 1.2rem; }
+  code, pre { font-family: "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace; font-size: .88em; }
+  code { background: #eef1f4; padding: .05rem .3rem; border-radius: 4px; }
+  pre { background: #f2f4f6; border: 1px solid var(--line); border-radius: 8px; padding: .8rem 1rem; overflow-x: auto; line-height: 1.4; }
+  pre code { background: none; padding: 0; }
+  .box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1.1rem; margin: 1rem 0; }
+  .box > :first-child { margin-top: 0; } .box > :last-child { margin-bottom: 0; }
+  .roles { border-left: 4px solid var(--accent); }
+  .bigo { border-left: 4px solid var(--ok); }
+  .step { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.2rem 1.1rem; margin: 1.2rem 0; }
+  .step h3 { margin-top: 0; display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
+  .num { display: inline-block; min-width: 2.1rem; text-align: center; background: var(--accent); color: #fff; border-radius: 6px; padding: 0 .45rem; font-size: .95rem; }
+  .stretch .num { background: #6e40c9; }
+  .tag { font-size: .78rem; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: .05rem .55rem; }
+  .label { font-weight: 650; }
+  .watch { color: var(--warn); }
+  .done { color: var(--ok); }
+  details { margin: .6rem 0 0; border: 1px dashed var(--line); border-radius: 8px; padding: .45rem .8rem; background: #fcfcfd; }
+  details summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+  details[open] summary { margin-bottom: .4rem; }
+  ol.milestones li { margin: .35rem 0; }
+  .small { font-size: .9rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+
+<h1>BLAKE3: the plan</h1>
+<p class="sub">John Crickett's Coding Challenge #149, <a href="https://codingchallenges.substack.com/p/coding-challenge-149-blake3-hash">BLAKE3 Hash</a> (Dec 5, 2026). Build <code>ccb3sum</code>, your own version of the official <code>b3sum</code> tool, in a C# console app.</p>
+
+<div class="box roles">
+  <p><span class="label">Who does what.</span> David writes every line of the C#. Claude wrote this plan and the test checker, and reviews code when asked. The Go and Python ports come later (v2), checked by the same script.</p>
+  <p><span class="label">The loop for every step:</span> read the step in the challenge and in this plan, write the code, then:</p>
+<pre><code>cd blake3
+dotnet build csharp
+python tools/check.py 1 2 3        # the step you just did, plus every step before it</code></pre>
+  <p>Earlier steps must stay green. Commit when they are.</p>
+</div>
+
+<h2>BLAKE3 in one picture</h2>
+<p>Everything in this challenge is one of these five layers. Steps 1 to 3 build them from the bottom up.</p>
+<pre><code>input bytes
+  └─ blocks:  64 bytes each           (the compression function eats one block at a time)
+      └─ chunks: up to 16 blocks = 1024 bytes  (blocks chain inside a chunk → one chaining value, "CV")
+          └─ tree: chunk CVs pair up into parent nodes, parents pair up, ... until one is left
+              └─ root: the last compression, flagged ROOT
+                  └─ output: 32 bytes by default, any length with -l (step 4)
+
+Example, 4 chunks (4096 bytes):
+
+                 ROOT
+               /      \
+          parent      parent
+          /    \      /    \
+      chunk0 chunk1 chunk2 chunk3      ← each chunk knows its own index (0, 1, 2, 3)</code></pre>
+<p>A <b>chaining value</b> (CV) is 8 <code>uint</code> words, 32 bytes. The compression function takes a CV, a 64-byte block, a counter, the block length and some flags, and gives back 16 words. The first 8 are the next CV.</p>
+
+<h2>Read these, in this order</h2>
+<ol>
+  <li>The challenge page (link above). It has every step's test commands.</li>
+  <li>The <a href="https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf">BLAKE3 paper</a>: the parts on the compression function, chunks, the tree and modes. The constants, rotation amounts, message permutation and flag values are all in there.</li>
+  <li>The <a href="https://github.com/BLAKE3-team/BLAKE3/blob/master/reference_impl/reference_impl.rs">reference implementation</a> in Rust: short, readable, no speed tricks. Use it to check your understanding after you've tried a part yourself, not as something to copy.</li>
+</ol>
+
+<h2>The C# you'll need</h2>
+<ul>
+  <li><code>uint</code> for 32-bit words, <code>ulong</code> for the counter. Addition on <code>uint</code> wraps around by default in C#, which is exactly what BLAKE3 wants.</li>
+  <li><code>BitOperations.RotateRight(value, n)</code> from <code>System.Numerics</code>.</li>
+  <li><code>BinaryPrimitives.ReadUInt32LittleEndian(span)</code> and <code>WriteUInt32LittleEndian(span, value)</code> from <code>System.Buffers.Binary</code>, for bytes → words and back.</li>
+  <li><code>Convert.ToHexString(bytes).ToLowerInvariant()</code> for the output.</li>
+  <li><code>Console.OpenStandardInput()</code> gives you stdin as a <code>Stream</code> of raw bytes. Don't use <code>Console.ReadLine</code> or <code>Console.In</code>: they treat input as text and will mangle binary data.</li>
+  <li><code>File.OpenRead(path)</code> plus <code>stream.Read(buffer, 0, buffer.Length)</code> in a loop. <code>Read</code> can return fewer bytes than you asked for. Keep going until it returns 0.</li>
+  <li>Errors with <code>Console.Error.WriteLine</code>. With top-level statements, <code>return 1;</code> sets the exit code.</li>
+</ul>
+
+<h2>A simple shape for the code</h2>
+<p>A suggestion, not a rule. Plain classes and static helpers, no frameworks.</p>
+<ul>
+  <li><code>Blake3Core</code> (static): the constants, <code>G</code>, one round, the message permutation, and <code>Compress(...)</code> returning all 16 output words.</li>
+  <li><code>ChunkState</code>: one chunk in progress. Its CV, its chunk index, a 64-byte block buffer, how many blocks it has compressed.</li>
+  <li><code>Output</code>: the inputs to a <i>final</i> compression, held back so you can turn them into either a CV (for a parent) or root output bytes of any length (step 4).</li>
+  <li><code>Hasher</code>: <code>Update(bytes)</code> and <code>Finalize(length)</code>. Owns the current chunk and a small stack of finished CVs.</li>
+  <li><code>Program.cs</code>: argument parsing, reading files and stdin, printing, exit codes.</li>
+</ul>
+<p class="small">Designing <code>Hasher</code> as <code>Update</code> / <code>Finalize</code> from step 1 makes step 6 (streaming big files) nearly free: you just call <code>Update</code> once per buffer instead of once.</p>
+
+<h2>Milestones</h2>
+<ol class="milestones">
+  <li><b>The hash itself</b>: steps 1 to 3. The hard part. Once these pass, BLAKE3 works.</li>
+  <li><b>A real tool</b>: steps 4 to 6. Output length, file names, errors, big files.</li>
+  <li><b>All three modes</b>: steps 7 to 9. Keyed hashing, key derivation, every official test vector. <b>v1 is done here.</b></li>
+  <li><b>Stretch</b>: step 10. Parallel hashing for big files and many files.</li>
+</ol>
+
+<h2>The steps</h2>
+
+<div class="step">
+  <h3><span class="num">1</span> Compression function: inputs up to 64 bytes <span class="tag">milestone 1</span></h3>
+  <p><span class="label">Build:</span> the constants, <code>G</code>, a round (8 calls to <code>G</code>: four columns, then four diagonals), the message permutation between rounds, and <code>Compress</code> (7 rounds). Then hash an input of 64 bytes or less as one block: start from the IV as the CV, counter 0, block length = the real number of bytes, flags = chunk start + chunk end + root. The first 8 output words, written little-endian, are the 32-byte digest.</p>
+  <p><span class="label">CLI for now:</span> read the file named in the first argument, or stdin if there isn't one. Print only the hex digest.</p>
+  <p class="watch"><span class="label">Watch out:</span> little-endian both ways (bytes → words, words → bytes). A short block is zero-padded, but the compression is told its real length. Empty input is still one block, of length 0, and still gets compressed.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1</code></p>
+  <details><summary>Hint: the 16-word state (open if stuck)</summary>
+    <p>The state starts as: the 8 CV words, then the first 4 IV words, then the counter's low and high 32 bits, then the block length, then the flags. After the rounds, the first 8 output words are <code>state[i] ^ state[i + 8]</code>. The other 8 are <code>state[i + 8] ^ cv[i]</code>, which you'll only need in step 4.</p>
+  </details>
+</div>
+
+<div class="step">
+  <h3><span class="num">2</span> One chunk: up to 1024 bytes <span class="tag">milestone 1</span></h3>
+  <p><span class="label">Build:</span> a chunk is up to 16 blocks. Compress them in order, each output CV becoming the next block's input CV. The chunk-start flag goes on the first block only, chunk-end on the last block only, and root on the final compression (for now the chunk is the whole input, so it's also the root).</p>
+  <p class="watch"><span class="label">Watch out:</span> 64 bytes is one block, not one block plus an empty one. 128 bytes is exactly two. The trick that keeps this right: never compress a block until you know more bytes come after it. Keep the last block buffered until the end.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2</code></p>
+</div>
+
+<div class="step">
+  <h3><span class="num">3</span> The tree: any length <span class="tag">milestone 1</span></h3>
+  <p><span class="label">Build:</span> split the input into 1024-byte chunks. Each chunk's counter is its index (0, 1, 2, ...). A finished chunk gives a CV (no root flag). A parent node is one compression whose 64-byte "block" is the left CV followed by the right CV, with counter 0 and the parent flag. Only the very top node gets the root flag. If there's only one chunk, the chunk is the root.</p>
+  <p><span class="label">Tree shape:</span> the left side gets the largest power-of-two number of chunks that still leaves at least one for the right. Three chunks is (2, 1). Five is (4, 1). Six is (4, 2).</p>
+  <p><span class="label">Two ways to build it.</span> (a) <i>Split recursively</i> using that rule: easy to picture, but you need all the bytes up front. (b) <i>A stack of CVs</i>, filled left to right as chunks finish: this works on a stream, and step 6 needs a stream. Build (b) now. Save (a) for step 10.</p>
+  <p class="watch"><span class="label">Watch out:</span> the step 2 trap again, one level up. Don't finish a full chunk until you know more bytes follow, or a 1024-byte file never gets its root flag.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3</code></p>
+  <details><summary>Hint: when to merge the stack (open if stuck)</summary>
+    <p>Count finished chunks from 1. After chunk number <i>t</i> finishes: while <i>t</i> is even, pop the top CV, combine it with the new one into a parent CV, and halve <i>t</i>. Then push. At the very end, take the last chunk's output and fold it into the stack from the top down, one parent at a time. The last of those parents is the root.</p>
+    <p>The stack never holds more than about log₂(number of chunks) CVs. A 2 GB file has about 1.95 million chunks, so at most 21 CVs, or 672 bytes.</p>
+  </details>
+</div>
+
+<div class="step">
+  <h3><span class="num">4</span> Extended output: <code>-l</code> / <code>--length</code> <span class="tag">milestone 2</span></h3>
+  <p><span class="label">Build:</span> keep the root's inputs (that's what <code>Output</code> is for). Run the root compression again with an output counter of 0, 1, 2, ... Each run gives 64 bytes: all 16 output words. Take as many bytes as asked. The default stays 32, and a longer output starts with the same 32 bytes.</p>
+  <p class="watch"><span class="label">Watch out:</span> lengths that aren't a multiple of 64 (the checker uses 131 and 16).</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4</code></p>
+</div>
+
+<div class="step">
+  <h3><span class="num">5</span> File names, stdin and <code>--no-names</code> <span class="tag">milestone 2</span></h3>
+  <p><span class="label">Build:</span> one or more file names. For each, print the hex digest, two spaces, then the name, one line per file. No file names, or the name <code>-</code>, means stdin, shown as <code>-</code>. <code>--no-names</code> prints only the digest.</p>
+  <p class="small">The checker compares only the first word of the output in steps 1 to 4, so they keep passing once you add names.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5</code></p>
+</div>
+
+<div class="step">
+  <h3><span class="num">6</span> Errors and big files <span class="tag">milestone 2</span></h3>
+  <p><span class="label">Build:</span> read every input in pieces (a 64 KB buffer is plenty) and feed each piece to <code>Update</code>. Never load a whole file. A missing or unreadable file: message on stderr, carry on with the rest, exit non-zero at the end.</p>
+  <p class="watch"><span class="label">Watch out:</span> <code>Read</code> returning fewer bytes than asked. The checker pipes exactly 1024 bytes into stdin to catch a chunk being finished too early.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5 6</code>, then <code>python tools/check.py 6 --big</code> for the challenge's 2 GB file. Memory should stay flat in Task Manager.</p>
+</div>
+
+<div class="step">
+  <h3><span class="num">7</span> Keyed hashing: <code>--keyed</code> <span class="tag">milestone 3</span></h3>
+  <p><span class="label">Build:</span> read the key from stdin. It must be exactly 32 bytes, or it's an error with a non-zero exit. The key's 8 words (little-endian) replace the IV as the starting CV everywhere: every chunk and every parent. Add the keyed-hash flag to every compression. In this mode the data comes from file arguments, since stdin holds the key.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5 6 7</code></p>
+</div>
+
+<div class="step">
+  <h3><span class="num">8</span> Key derivation: <code>--derive-key CONTEXT</code> <span class="tag">milestone 3</span></h3>
+  <p><span class="label">Build:</span> two hashes in a row. First, hash the context string's UTF-8 bytes from the normal IV with the derive-key-context flag. The 32-byte result is a "context key". Then hash the input with that key's words as the starting CV and the derive-key-material flag on every compression.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5 6 7 8</code></p>
+</div>
+
+<div class="step">
+  <h3><span class="num">9</span> Every official test vector <span class="tag">milestone 3</span></h3>
+  <p><span class="label">Build:</span> nothing new, if steps 1 to 8 are right. The checker runs all 35 official input lengths in all three modes with 131-byte output: 105 comparisons.</p>
+  <p class="small">If something fails, the checker names the shortest failing length and where to look: up to 64 bytes means block handling, up to 1024 means chunk handling, beyond that means the tree, and keyed/derive-only failures mean mode setup. Fix the shortest one first.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5 6 7 8 9</code> is all green. That's v1.</p>
+</div>
+
+<div class="step stretch">
+  <h3><span class="num">10</span> Stretch: parallel hashing with <code>--num-threads N</code> <span class="tag">stretch</span></h3>
+  <p>This is the challenge's own "going further" idea, and it's the One Billion Row Challenge pattern: split the work, run the pieces at the same time, combine at the end. The twist: here the combine step has to go in order.</p>
+  <p><span class="label">Build:</span></p>
+  <ul>
+    <li><code>--num-threads 1</code> uses your existing step 1 to 9 code, unchanged. (<code>b3sum</code> has the same flag.)</li>
+    <li><b>Many files:</b> hash them at the same time, store each result by its position, and print in the order the files were given.</li>
+    <li><b>One big file:</b> split it with the step 3 tree rule, recursively, handing pieces to workers until they're small (a megabyte or so). Each worker reads its own byte range, hashes its chunks with their <i>real</i> chunk indexes (byte offset ÷ 1024), and returns one CV for its piece. Combine the pieces left to right with parent compressions. Root goes on the top node only.</li>
+    <li><b>Stdin stays single-threaded.</b> A pipe only gives bytes in order. You can't jump ahead in it.</li>
+  </ul>
+  <p class="watch"><span class="label">Watch out:</span> chunk indexes are positions in the whole file, not per worker. A worker's piece must be a whole branch of the tree (the recursive split guarantees it). Never put the root flag on a worker's result. Each worker needs its own file handle: a shared <code>FileStream</code> has one shared read position. Opening a <code>FileStream</code> per worker and calling <code>Seek</code> is simplest. <code>RandomAccess.Read</code> with <code>File.OpenHandle</code> also works.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 10</code>. It confirms one thread and many threads give the same answers in the same order, and prints the speedup on one big file.</p>
+</div>
+
+<h2>Big-O</h2>
+<div class="box bigo">
+  <p><span class="label">v1 (steps 1 to 9), one file of n bytes:</span> time <b>O(n)</b>, since every byte goes through the compression function once, plus one parent compression per chunk. Memory <b>O(log n)</b>: one chunk, one read buffer and a stack of at most log₂(n ÷ 1024) CVs. That's 672 bytes for a 2 GB file, so effectively constant.</p>
+  <p><span class="label">Step 10, p threads:</span> total work is still <b>O(n)</b>, because parallel doesn't reduce the work. Wall-clock time drops to about <b>O(n / p + log n)</b>: each thread does n / p, then the tree gets climbed. Memory is about <b>O(p)</b>, a buffer and a small stack per thread. For m files totaling N bytes it's O(N) work, about O(N / p) wall-clock when big files get split too, plus O(m) to hold the answers for in-order printing.</p>
+</div>
+
+<h2>Notes for Windows</h2>
+<ul>
+  <li>Run the checker from Git Bash or PowerShell. Both work.</li>
+  <li>To make test files by hand, use <code>python tools/make_input.py 1025 input_1025.bin</code>. Don't use <code>&gt;</code> redirection for binary output in Windows PowerShell 5.1: it re-encodes the bytes.</li>
+  <li>The challenge's own test commands (<code>printf</code>, <code>head -c</code>, <code>echo $?</code>) are bash. They work in Git Bash.</li>
+  <li>The real <code>b3sum</code> isn't needed. The checker's expected answers come from the official test vectors, which ship in <code>tools/test_vectors.json</code>.</li>
+</ul>
+
+<p class="small">Plan written 2026-12-13. Expected answers in the checker were cross-checked against the official BLAKE3 library and test vectors before publishing.</p>
+
+</main>
+</body>
+</html>
