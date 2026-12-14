@@ -24,6 +24,6 @@ Test inputs are generated into `.inputs/` (gitignored).
 
 ## Status
 
-- C#: not started
+- C#: in progress, one mini-step at a time. See [`PROGRESS.md`](PROGRESS.md).
 - Go: v2
 - Python: v2

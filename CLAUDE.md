@@ -6,8 +6,24 @@ David's repo for John Crickett's weekly Coding Challenges (codingchallenges.fyi)
 
 - **David writes the C# himself.** Claude plans, explains, gives hints and reviews code when asked. Do not write
   solution code in any `csharp/` folder unless David explicitly asks for it. Prefer a hint or a question over an answer.
+  The one exception: guidance comment blocks in coaching mode (below).
 - **v2: Go and Python ports**, done with Claude's help after the C# version passes. Each port is checked by the same
   `tools/check.py` (`python tools/check.py all -- <command>`).
+
+## Coaching mode (BLAKE3, set 2026-12-13)
+
+David codes one mini-step at a time and prompts Claude between them. The mini-step list and the current step live in
+`blake3/PROGRESS.md`.
+
+- **"go" / "next":** give the next mini-step: what to build and how to check it, in chat and as a guidance comment
+  block at the top of each file he'll type in. **Comments only:** no code, no method signatures, no stubs. Constants
+  copied from the spec and API names are fine. Mark each block `GUIDANCE, step Xx` so it's easy to find and remove.
+- **"done":** run `dotnet build csharp`, run the mini-step's check from `PROGRESS.md`, and read his code. If something
+  is wrong, point at the line and give a hint, not the fix.
+- **When it passes:** delete only Claude's guidance blocks, tick the step in `PROGRESS.md` and add a log line, commit
+  his code to `main` with a message naming the step (`BLAKE3 1a: ...`), and push.
+- **Every reply after a passed step:** (1) a brief summary of what was done in plain 8th-grade English, (2) the step
+  list: done, to do, and the next step. Then the TL;DR and the `Next:` line.
 
 ## Conventions
 
