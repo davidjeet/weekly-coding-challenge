@@ -119,6 +119,60 @@ Example, 4 chunks (4096 bytes):
   <details><summary>Hint: the 16-word state (open if stuck)</summary>
     <p>The state starts as: the 8 CV words, then the first 4 IV words, then the counter's low and high 32 bits, then the block length, then the flags. After the rounds, the first 8 output words are <code>state[i] ^ state[i + 8]</code>. The other 8 are <code>state[i + 8] ^ cv[i]</code>, which you'll only need in step 4.</p>
   </details>
+  <details><summary>Debugging: checkpoint values for a wrong first hash (open if stuck)</summary>
+    <p>A hash is all or nothing: one wrong rotation and the whole digest is garbage, with no clue where. So here is the inside of one known compression to compare against. Input: the 64-byte test file (<code>python tools/make_input.py 64 input_64.bin</code>, bytes 0 to 63). CV = the IV, counter 0, block length 64, flags 11 (chunk start + chunk end + root). Print your 16 words in hex at each point and find the first one that differs.</p>
+<pre><code>message words (wrong here = little-endian loading)
+  03020100 07060504 0b0a0908 0f0e0d0c
+  13121110 17161514 1b1a1918 1f1e1d1c
+  23222120 27262524 2b2a2928 2f2e2d2c
+  33323130 37363534 3b3a3938 3f3e3d3c
+
+state at start (wrong here = state setup)
+  6a09e667 bb67ae85 3c6ef372 a54ff53a
+  510e527f 9b05688c 1f83d9ab 5be0cd19
+  6a09e667 bb67ae85 3c6ef372 a54ff53a
+  00000000 00000000 00000040 0000000b
+
+state after the very first G call: column 0 of round 1 (wrong here = G itself)
+  350f6ed9 bb67ae85 3c6ef372 a54ff53a
+  7c122543 9b05688c 1f83d9ab 5be0cd19
+  66fd8e51 bb67ae85 3c6ef372 a54ff53a
+  c30ce9d0 00000000 00000040 0000000b
+
+state after round 1 (wrong here = which words each G call gets)
+  841b353a bc762a99 7bc6f67c 0db12f4b
+  13ac4cb6 ab80b582 78d7c89f 44adb812
+  0a9a96e0 c7f9bd09 17fe2798 c15304dc
+  05e7ab0b f1ca1402 458798ab b48be36e
+
+message words after the first permutation (wrong here = the permutation)
+  0b0a0908 1b1a1918 0f0e0d0c 2b2a2928
+  1f1e1d1c 03020100 13121110 37363534
+  07060504 2f2e2d2c 33323130 17161514
+  27262524 3b3a3938 3f3e3d3c 23222120
+
+state after round 2
+  bada2bd4 117a63c6 1098b66c 58bd36d5
+  9c33e5b7 06c6d7af 00e3e701 e69bf088
+  1a159720 b4a1b01c bb0c1b51 f7f9c5f5
+  5a047616 e2193f4b bdec2a97 02886034
+
+state after round 7 (wrong here but right above = round count, or permuting after the last round)
+  47bd97d5 8cc4d5d7 b6e9d3fb f5001539
+  9ab50003 4cbfc400 69cd4536 d8507434
+  06cc7a9b 58989f3d dd895b4c 17462aeb
+  3629af11 316368eb aea00929 404b25c6
+
+output words (wrong here = the final XORs)
+  4171ed4e d45c4aea 6b6088b7 e2463fd2
+  ac9caf12 7ddcaceb c76d4c1f 981b51f2
+  6cc59cfc e3ff31b8 e1e7a83e b209dfd1
+  6727fd6e aa660067 b123d082 1babe8df
+
+digest (the first 8 output words, each written little-endian)
+  4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98</code></pre>
+    <p class="small">Don't debug with the empty input: its message words are all zero, so a wrong permutation or wrong message indexing doesn't show.</p>
+  </details>
 </div>
 
 <div class="step">
@@ -130,7 +184,7 @@ Example, 4 chunks (4096 bytes):
 
 <div class="step">
   <h3><span class="num">3</span> The tree: any length <span class="tag">milestone 1</span></h3>
-  <p><span class="label">Build:</span> split the input into 1024-byte chunks. Each chunk's counter is its index (0, 1, 2, ...). A finished chunk gives a CV (no root flag). A parent node is one compression whose 64-byte "block" is the left CV followed by the right CV, with counter 0 and the parent flag. Only the very top node gets the root flag. If there's only one chunk, the chunk is the root.</p>
+  <p><span class="label">Build:</span> split the input into 1024-byte chunks. Each chunk's counter is its index (0, 1, 2, ...). A finished chunk gives a CV (no root flag). A parent node is one compression whose 64-byte "block" is the left CV followed by the right CV. It starts from the IV (not from either child), with counter 0, block length 64 and the parent flag. It has no chunk-start or chunk-end flags. Only the very top node gets the root flag. If there's only one chunk, the chunk is the root.</p>
   <p><span class="label">Tree shape:</span> the left side gets the largest power-of-two number of chunks that still leaves at least one for the right. Three chunks is (2, 1). Five is (4, 1). Six is (4, 2).</p>
   <p><span class="label">Two ways to build it.</span> (a) <i>Split recursively</i> using that rule: easy to picture, but you need all the bytes up front. (b) <i>A stack of CVs</i>, filled left to right as chunks finish: this works on a stream, and step 6 needs a stream. Build (b) now. Save (a) for step 10.</p>
   <p class="watch"><span class="label">Watch out:</span> the step 2 trap again, one level up. Don't finish a full chunk until you know more bytes follow, or a 1024-byte file never gets its root flag.</p>
@@ -150,7 +204,7 @@ Example, 4 chunks (4096 bytes):
 
 <div class="step">
   <h3><span class="num">5</span> File names, stdin and <code>--no-names</code> <span class="tag">milestone 2</span></h3>
-  <p><span class="label">Build:</span> one or more file names. For each, print the hex digest, two spaces, then the name, one line per file. No file names, or the name <code>-</code>, means stdin, shown as <code>-</code>. <code>--no-names</code> prints only the digest.</p>
+  <p><span class="label">Build:</span> one or more file names. For each, print the hex digest, two spaces, then the name, one line per file. No file names, or the name <code>-</code>, means stdin, shown as <code>-</code>. <code>--no-names</code> prints only the digest. Options can come in any order, before the file names: step 9 runs <code>--keyed -l 131 FILE</code>.</p>
   <p class="small">The checker compares only the first word of the output in steps 1 to 4, so they keep passing once you add names.</p>
   <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5</code></p>
 </div>
@@ -159,18 +213,18 @@ Example, 4 chunks (4096 bytes):
   <h3><span class="num">6</span> Errors and big files <span class="tag">milestone 2</span></h3>
   <p><span class="label">Build:</span> read every input in pieces (a 64 KB buffer is plenty) and feed each piece to <code>Update</code>. Never load a whole file. A missing or unreadable file: message on stderr, carry on with the rest, exit non-zero at the end.</p>
   <p class="watch"><span class="label">Watch out:</span> <code>Read</code> returning fewer bytes than asked. The checker pipes exactly 1024 bytes into stdin to catch a chunk being finished too early.</p>
-  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5 6</code>, then <code>python tools/check.py 6 --big</code> for the challenge's 2 GB file. Memory should stay flat in Task Manager.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5 6</code>, then <code>python tools/check.py 6 --big</code> for the challenge's 2 GB file. The checker measures your program's peak memory and fails the step if the file was loaded whole (it allows 128 MB; a streaming version uses about 20).</p>
 </div>
 
 <div class="step">
   <h3><span class="num">7</span> Keyed hashing: <code>--keyed</code> <span class="tag">milestone 3</span></h3>
-  <p><span class="label">Build:</span> read the key from stdin. It must be exactly 32 bytes, or it's an error with a non-zero exit. The key's 8 words (little-endian) replace the IV as the starting CV everywhere: every chunk and every parent. Add the keyed-hash flag to every compression. In this mode the data comes from file arguments, since stdin holds the key.</p>
+  <p><span class="label">Build:</span> read the key from stdin. It must be exactly 32 bytes: shorter or longer is an error with a non-zero exit. So read all of stdin, not just the first 32 bytes. The key's 8 words (little-endian) replace the IV as the starting CV everywhere: every chunk and every parent. Add the keyed-hash flag to every compression. In this mode the data comes from file arguments, since stdin holds the key.</p>
   <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5 6 7</code></p>
 </div>
 
 <div class="step">
   <h3><span class="num">8</span> Key derivation: <code>--derive-key CONTEXT</code> <span class="tag">milestone 3</span></h3>
-  <p><span class="label">Build:</span> two hashes in a row. First, hash the context string's UTF-8 bytes from the normal IV with the derive-key-context flag. The 32-byte result is a "context key". Then hash the input with that key's words as the starting CV and the derive-key-material flag on every compression.</p>
+  <p><span class="label">Build:</span> two hashes in a row. First, hash the context string's UTF-8 bytes from the normal IV with the derive-key-context flag. The 32-byte result is a "context key". Then hash the input with that key's words as the starting CV and the derive-key-material flag on every compression. The input can be a file or stdin in this mode.</p>
   <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 1 2 3 4 5 6 7 8</code></p>
 </div>
 
@@ -192,7 +246,8 @@ Example, 4 chunks (4096 bytes):
     <li><b>Stdin stays single-threaded.</b> A pipe only gives bytes in order. You can't jump ahead in it.</li>
   </ul>
   <p class="watch"><span class="label">Watch out:</span> chunk indexes are positions in the whole file, not per worker. A worker's piece must be a whole branch of the tree (the recursive split guarantees it). Never put the root flag on a worker's result. Each worker needs its own file handle: a shared <code>FileStream</code> has one shared read position. Opening a <code>FileStream</code> per worker and calling <code>Seek</code> is simplest. <code>RandomAccess.Read</code> with <code>File.OpenHandle</code> also works.</p>
-  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 10</code>. It confirms one thread and many threads give the same answers in the same order, and prints the speedup on one big file.</p>
+  <p class="done"><span class="label">Done when:</span> <code>python tools/check.py 10</code>. It confirms one thread and many threads give the same answers in the same order, and prints the speedup on one big file. Right answers alone don't prove anything ran in parallel, so the speedup is the real result: the checker prints a warning if more threads were barely faster.</p>
+  <p class="small"><span class="label">What speedup to expect.</span> Less than the thread count. A test version that allocated about ten small arrays per block got under 2x from 16 threads in a Release build, because the threads queue up behind the garbage collector. Cutting that to three arrays per block (<code>stackalloc</code> and <code>Span&lt;uint&gt;</code> for the scratch space inside the compression function) doubled its single-thread speed and gave 2.3x to 4.2x. If your number is low, count allocations before blaming the threading.</p>
 </div>
 
 <h2>Big-O</h2>
@@ -204,12 +259,13 @@ Example, 4 chunks (4096 bytes):
 <h2>Notes for Windows</h2>
 <ul>
   <li>Run the checker from Git Bash or PowerShell. Both work.</li>
+  <li>For timing (steps 6 and 10), build with <code>dotnet build csharp -c Release</code>. It runs several times faster than the default Debug build. The checker uses whichever build is newest.</li>
   <li>To make test files by hand, use <code>python tools/make_input.py 1025 input_1025.bin</code>. Don't use <code>&gt;</code> redirection for binary output in Windows PowerShell 5.1: it re-encodes the bytes.</li>
   <li>The challenge's own test commands (<code>printf</code>, <code>head -c</code>, <code>echo $?</code>) are bash. They work in Git Bash.</li>
   <li>The real <code>b3sum</code> isn't needed. The checker's expected answers come from the official test vectors, which ship in <code>tools/test_vectors.json</code>.</li>
 </ul>
 
-<p class="small">Plan written 2026-12-13. Expected answers in the checker were cross-checked against the official BLAKE3 library and test vectors before publishing.</p>
+<p class="small">Plan written 2026-12-13. Expected answers in the checker were cross-checked against the official BLAKE3 library and test vectors before publishing. The plan was then tested by building a throwaway solution from its wording alone, which passed every step, and the checker by planting bugs in that solution.</p>
 
 </main>
 </body>

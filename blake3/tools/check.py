@@ -7,7 +7,8 @@ Run from the blake3 folder:
     python tools/check.py all            steps 1 to 10
     python tools/check.py 6 --big        step 6 with the challenge's full 2 GB file
     python tools/check.py all -- <cmd>   check any other implementation: put its command after --
-                                         e.g.  -- go run ./go     or   -- python python/ccb3sum.py
+                                         e.g.  -- python python/ccb3sum.py
+                                               -- go/ccb3sum.exe     (after: go build -o go/ccb3sum.exe ./go)
 
 With no command after --, it runs the newest C# build it finds at csharp/bin/*/net*/ccb3sum(.exe),
 so run `dotnet build csharp` first.
@@ -62,6 +63,7 @@ CMD = []          # the implementation's command line, filled in by main()
 BIG = False       # --big: use the 2 GB file in step 6
 passed = 0
 failed = 0
+warnings = 0
 
 
 # ---------------------------------------------------------------- inputs
@@ -110,8 +112,8 @@ def read_input(name):
 # ---------------------------------------------------------------- running the implementation
 
 class Run:
-    def __init__(self, code, out, err, seconds):
-        self.code, self.out, self.err, self.seconds = code, out, err, seconds
+    def __init__(self, code, out, err, seconds, peak=None):
+        self.code, self.out, self.err, self.seconds, self.peak = code, out, err, seconds, peak
 
     def lines(self):
         text = self.out.replace("\r\n", "\n").replace("\r", "\n")
@@ -126,14 +128,48 @@ class Run:
         return err.splitlines()[0][:200] if err else ""
 
 
+def peak_memory(p):
+    """Peak memory of a finished child process, in bytes, or None when it can't be measured.
+    Windows: peak private (committed) memory, so a memory-mapped file doesn't count against it.
+    macOS/Linux: the largest resident size of any child so far, which is close enough for this test."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class Counters(ctypes.Structure):
+                _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+                    (name, ctypes.c_size_t) for name in (
+                        "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                        "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+            c = Counters()
+            c.cb = ctypes.sizeof(c)
+            psapi = ctypes.WinDLL("psapi")
+            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            if not psapi.GetProcessMemoryInfo(int(p._handle), ctypes.byref(c), c.cb):
+                return None
+            return c.PeakPagefileUsage
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        return rss if sys.platform == "darwin" else rss * 1024
+    except Exception:
+        return None
+
+
 def run(args, stdin=b"", timeout=120):
     start = time.perf_counter()
+    p = subprocess.Popen(CMD + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         cwd=INPUTS)
     try:
-        p = subprocess.run(CMD + args, input=stdin, capture_output=True, cwd=INPUTS, timeout=timeout)
+        out, err = p.communicate(stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
+        p.kill()
+        p.communicate()
         return Run(None, "", f"timed out after {timeout}s", time.perf_counter() - start)
-    return Run(p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"),
-               time.perf_counter() - start)
+    return Run(p.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"),
+               time.perf_counter() - start, peak_memory(p))
 
 
 def report(name, ok, expected=None, got=None, r=None):
@@ -233,10 +269,14 @@ def step6():
     expect_digest("102400 bytes piped on stdin", [], h(102400), stdin=read_input(pattern_file(102400)))
 
     n = 2_000_000_000 if BIG else 268_435_456
-    r = expect_digest(f"{n:,} bytes of zeros (read in pieces, not all at once)", [zeros_file(n)],
-                      ZEROS_HASH[n], timeout=3600)
-    print(f"        took {r.seconds:.1f}s. Memory should stay small: watch it in Task Manager."
-          + ("" if BIG else " Add --big for the challenge's 2 GB file."))
+    r = expect_digest(f"{n:,} bytes of zeros gives the right digest", [zeros_file(n)], ZEROS_HASH[n], timeout=3600)
+    limit = 128 * 2**20
+    if r.peak is None:
+        print("        Could not measure memory here. Watch it in Task Manager: it should stay small.")
+    else:
+        report("the file is read in pieces, not loaded whole (peak memory)", r.peak < limit,
+               f"under {limit // 2**20} MB", f"{r.peak / 2**20:.0f} MB")
+    print(f"        took {r.seconds:.1f}s" + ("" if BIG else ". Add --big for the challenge's 2 GB file."))
 
 
 def step7():
@@ -250,11 +290,16 @@ def step7():
     r = run(["--keyed", f], stdin=b"too short")
     report("a 9-byte key is rejected with a non-zero exit", r.code not in (0, None),
            "non-zero exit code", f"exit code {r.code}", r)
+    r = run(["--keyed", f], stdin=KEY + b"!")
+    report("a 33-byte key is rejected with a non-zero exit", r.code not in (0, None),
+           "non-zero exit code", f"exit code {r.code}", r)
 
 
 def step8():
     f = pattern_file(1025)
     expect_digest("--derive-key with the test context", ["--derive-key", CONTEXT, f], h(1025, "derive_key"))
+    expect_digest("--derive-key with the input on stdin", ["--derive-key", CONTEXT], h(1025, "derive_key"),
+                  stdin=read_input(f))
     r = run(["--derive-key", "some other context", f])
     got = r.token()
     others = {h(1025, "derive_key"), h(1025), h(1025, "keyed_hash")}
@@ -298,6 +343,7 @@ def step9():
 
 
 def step10():
+    global warnings
     threads = max(2, os.cpu_count() or 2)
     small = [pattern_file(n) for n in (0, 1, 64, 1024, 1025, 3073, 102400)]
     odd = _ensure(f"input_{ODD_PATTERN_LEN}.bin", ODD_PATTERN_LEN, make_input(251 * 4096))
@@ -324,8 +370,13 @@ def step10():
         report(f"one big file ({name}) split across {threads} threads gives the right digest", ok,
                digest, shown(tn, tn.token()), tn)
         if ok and tn.seconds > 0:
-            print(f"        1 thread {t1.seconds:.2f}s, {threads} threads {tn.seconds:.2f}s, "
-                  f"speedup {t1.seconds / tn.seconds:.1f}x (for information, not pass/fail)")
+            speedup = t1.seconds / tn.seconds
+            print(f"        1 thread {t1.seconds:.2f}s, {threads} threads {tn.seconds:.2f}s, speedup {speedup:.1f}x")
+            if speedup < 1.2 and t1.seconds >= 0.5:
+                warnings += 1
+                print("  WARN  More threads were barely faster. The answers are right, so either this file isn't")
+                print("        really being split across threads, or the threads are waiting on each other")
+                print("        (often the garbage collector, when every block allocates new arrays).")
 
 
 STEPS = {1: step1, 2: step2, 3: step3, 4: step4, 5: step5, 6: step6, 7: step7, 8: step8, 9: step9, 10: step10}
@@ -366,9 +417,12 @@ def main():
             print(f"Steps are 1 to 10, or 'all'. Got: {' '.join(argv)}")
             return 2
 
-    # The implementation runs inside .inputs/, so turn any path that exists here into an absolute one.
+    # The implementation runs inside .inputs/, so turn paths that exist here into absolute ones.
+    # The first word is the program: only a real file counts, so "python" or "go" on the PATH is
+    # never confused with the python/ or go/ folder.
     cmd = cmd or default_cmd()
-    CMD = [os.path.abspath(t) if os.path.exists(t) else t for t in cmd]
+    CMD = [os.path.abspath(t) if (os.path.isfile(t) if i == 0 else os.path.exists(t)) else t
+           for i, t in enumerate(cmd)]
     os.makedirs(INPUTS, exist_ok=True)
     print("Checking: " + " ".join(CMD))
 
@@ -376,11 +430,11 @@ def main():
         print(f"\nStep {s}: {TITLES[s]}")
         try:
             STEPS[s]()
-        except FileNotFoundError as e:
+        except OSError as e:
             print(f"  Could not start the program: {e}")
             return 2
 
-    print(f"\n{passed} passed, {failed} failed")
+    print(f"\n{passed} passed, {failed} failed" + (f", {warnings} warning(s)" if warnings else ""))
     return 0 if failed == 0 else 1
 
 
