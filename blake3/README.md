@@ -9,6 +9,9 @@ Build `ccb3sum`, a clone of the official `b3sum` tool: the BLAKE3 hash from scra
 
 ## Build and check
 
+In Visual Studio, open `blake3.slnx` (File > Open > Project/Solution). VS 2026 supports .NET 10 fully; VS 2022 17.14
+builds it but warns that .NET 10 isn't supported there. From the command line:
+
 ```
 cd blake3
 dotnet build csharp
